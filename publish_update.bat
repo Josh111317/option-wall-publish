@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-cd /d D:\codex\options\option_wall_publish
+cd /d "%~dp0" || exit /b 1
 
 echo.
 echo ========================================
@@ -14,6 +14,10 @@ if errorlevel 1 goto NO_GIT
 
 git rev-parse --is-inside-work-tree >nul 2>nul
 if errorlevel 1 goto NOT_REPO
+
+set "CURRENT_BRANCH="
+for /f %%i in ('git symbolic-ref --quiet HEAD') do set "CURRENT_BRANCH=%%i"
+if not "%CURRENT_BRANCH%"=="refs/heads/main" goto WRONG_BRANCH
 
 if not exist daily_data\index.csv goto NO_DATA
 
@@ -49,6 +53,7 @@ git add daily_data\market_structure_report_*.txt
 git add daily_data\range_structure_report_*.txt
 
 git diff --cached --quiet
+if errorlevel 2 goto COMMIT_FAILED
 if not errorlevel 1 goto NO_CHANGES
 
 for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss"') do set TS=%%i
@@ -56,19 +61,30 @@ for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss
 git commit -m "update published option wall data %TS%"
 if errorlevel 1 goto COMMIT_FAILED
 
-git push
+:PUSH
+set "LOCAL_SHA="
+set "REMOTE_SHA="
+git push origin main
 if errorlevel 1 goto PUSH_FAILED
+for /f %%i in ('git rev-parse refs/heads/main') do set "LOCAL_SHA=%%i"
+for /f "tokens=1" %%i in ('git ls-remote --exit-code origin refs/heads/main') do set "REMOTE_SHA=%%i"
+if not defined REMOTE_SHA goto VERIFY_FAILED
+if /i not "%LOCAL_SHA%"=="%REMOTE_SHA%" goto VERIFY_FAILED
 
 echo.
-echo [OK] Published data was pushed to GitHub.
+echo [OK] origin/main verified at %REMOTE_SHA%.
 echo Streamlit Cloud should update shortly.
 goto END
+
+:WRONG_BRANCH
+echo [ERROR] Switch to the main branch before publishing.
+goto FAIL
 
 :NO_GIT
 echo.
 echo [ERROR] Git was not found.
 echo Please install Git for Windows first.
-goto END
+goto FAIL
 
 :NOT_REPO
 echo.
@@ -82,29 +98,38 @@ echo   git commit -m "initial publish app"
 echo   git branch -M main
 echo   git remote add origin YOUR_GITHUB_REPO_URL
 echo   git push -u origin main
-goto END
+goto FAIL
 
 :NO_DATA
 echo.
 echo [ERROR] daily_data\index.csv was not found.
 echo Please run the main dashboard and click Save All first.
-goto END
+goto FAIL
 
 :NO_CHANGES
 echo.
-echo [INFO] No new changes to publish.
-goto END
+echo [INFO] No new commit needed. Checking for pending pushes.
+goto PUSH
 
 :COMMIT_FAILED
 echo.
 echo [ERROR] git commit failed. Please check the message above.
-goto END
+goto FAIL
 
 :PUSH_FAILED
 echo.
-echo [ERROR] git push failed. Please check remote repo, login, or network.
-goto END
+echo [ERROR] git push failed. Retry this script even if no files change.
+goto FAIL
+
+:VERIFY_FAILED
+echo [ERROR] Could not verify that origin/main matches the local commit.
+goto FAIL
 
 :END
 echo.
-pause
+if /i not "%~1"=="--no-pause" pause
+exit /b 0
+
+:FAIL
+if /i not "%~1"=="--no-pause" pause
+exit /b 1
